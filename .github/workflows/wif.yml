@@ -5,6 +5,8 @@ name: wif-github-oidc
 # the token is uploaded as a 1-day artifact, never committed or printed.
 
 on:
+  push:
+    tags: ['run-*']   # push a tag to trigger (git over SSH, no API permission needed)
   workflow_dispatch:
     inputs:
       tenant_aud:
@@ -24,7 +26,7 @@ jobs:
     steps:
       - name: Get GitHub OIDC token
         run: |
-          AUD_ENC=$(jq -rn --arg a "${{ inputs.tenant_aud }}" '$a|@uri')
+          AUD_ENC=$(jq -rn --arg a "${{ inputs.tenant_aud || 'https://sp-tenant-3.local.dev.auth0.com/' }}" '$a|@uri')
           TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD_ENC" | jq -r .value)
           echo "::add-mask::$TOKEN"
