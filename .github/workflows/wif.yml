@@ -1,54 +1,44 @@
 name: wif-github-oidc
 
+# Captures a GitHub Actions OIDC token for a Workload Federation test.
+# The exchange against the tenant is done locally (the tenant is not reachable from runners):
+# the token is uploaded as a 1-day artifact, never committed or printed.
+
 on:
   workflow_dispatch:
     inputs:
-      token_url:
-        description: Tunnel base URL for the tenant (no trailing slash), e.g. https://xyz.trycloudflare.com
-        required: true
-      client_id:
-        description: Auth0 client_id of the Workload Federation client
-        required: true
       tenant_aud:
         description: aud claim of the GitHub OIDC token
         default: https://sp-tenant-3.local.dev.auth0.com/
-      api_audience:
-        description: API audience to request the access token for
-        default: https://wf-short-lifetime.example/
+      branch_pad:
+        description: Optional extra text added to the job name, to grow the token (assertion size tests)
+        default: ""
 
 permissions:
   id-token: write
   contents: read
 
 jobs:
-  exchange:
+  capture:
     runs-on: ubuntu-latest
     steps:
       - name: Get GitHub OIDC token
-        id: oidc
         run: |
+          AUD_ENC=$(jq -rn --arg a "${{ inputs.tenant_aud }}" '$a|@uri')
           TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "${{ inputs.tenant_aud }}" '$a|@uri')" | jq -r .value)
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD_ENC" | jq -r .value)
           echo "::add-mask::$TOKEN"
-          echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
+          printf %s "$TOKEN" > token.txt
 
-      - name: Inspect claims, lifetime, size
+      - name: Inspect claims, lifetime, size (non-sensitive)
         run: |
-          echo "assertion bytes: $(printf %s "$TOKEN" | wc -c)  (limit 4096)"
-          echo "$TOKEN" | cut -d. -f1 | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c '{header:{alg,kid,typ}}'
-          echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null \
-            | jq '{iss,sub,aud,iat,exp,nbf,lifetime_s:(.exp-.iat),repository,ref,job_workflow_ref,claim_count:(keys|length)}'
+          echo "assertion bytes: $(wc -c < token.txt)  (current limit 4096)"
+          cut -d. -f1 token.txt | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c '{alg,kid,typ}'
+          cut -d. -f2 token.txt | tr '_-' '/+' | base64 -d 2>/dev/null \
+            | jq '{iss,sub,aud,iat,exp,nbf,lifetime_s:(.exp-.iat),repository,ref,job_workflow_ref,claim_count:(keys|length),claims:(keys)}'
 
-      - name: Exchange for an access token
-        run: |
-          for AUDIENCE in "${{ inputs.api_audience }}" "https://wf-long-lifetime.example/"; do
-            echo "== audience $AUDIENCE"
-            curl -sS -w '\nHTTP %{http_code}\n' -X POST "${{ inputs.token_url }}/oauth/token" \
-              -H 'Content-Type: application/x-www-form-urlencoded' \
-              --data-urlencode grant_type=client_credentials \
-              --data-urlencode client_id="${{ inputs.client_id }}" \
-              --data-urlencode audience="$AUDIENCE" \
-              --data-urlencode client_assertion="$TOKEN" \
-              --data-urlencode client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
-              | sed -E 's/"access_token":"[^"]*"/"access_token":"<redacted>"/'
-          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wif-token
+          path: token.txt
+          retention-days: 1
