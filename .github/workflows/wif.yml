@@ -1,0 +1,54 @@
+name: wif-github-oidc
+
+on:
+  workflow_dispatch:
+    inputs:
+      token_url:
+        description: Tunnel base URL for the tenant (no trailing slash), e.g. https://xyz.trycloudflare.com
+        required: true
+      client_id:
+        description: Auth0 client_id of the Workload Federation client
+        required: true
+      tenant_aud:
+        description: aud claim of the GitHub OIDC token
+        default: https://sp-tenant-3.local.dev.auth0.com/
+      api_audience:
+        description: API audience to request the access token for
+        default: https://wf-short-lifetime.example/
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  exchange:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get GitHub OIDC token
+        id: oidc
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "${{ inputs.tenant_aud }}" '$a|@uri')" | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Inspect claims, lifetime, size
+        run: |
+          echo "assertion bytes: $(printf %s "$TOKEN" | wc -c)  (limit 4096)"
+          echo "$TOKEN" | cut -d. -f1 | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c '{header:{alg,kid,typ}}'
+          echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null \
+            | jq '{iss,sub,aud,iat,exp,nbf,lifetime_s:(.exp-.iat),repository,ref,job_workflow_ref,claim_count:(keys|length)}'
+
+      - name: Exchange for an access token
+        run: |
+          for AUDIENCE in "${{ inputs.api_audience }}" "https://wf-long-lifetime.example/"; do
+            echo "== audience $AUDIENCE"
+            curl -sS -w '\nHTTP %{http_code}\n' -X POST "${{ inputs.token_url }}/oauth/token" \
+              -H 'Content-Type: application/x-www-form-urlencoded' \
+              --data-urlencode grant_type=client_credentials \
+              --data-urlencode client_id="${{ inputs.client_id }}" \
+              --data-urlencode audience="$AUDIENCE" \
+              --data-urlencode client_assertion="$TOKEN" \
+              --data-urlencode client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
+              | sed -E 's/"access_token":"[^"]*"/"access_token":"<redacted>"/'
+          done
